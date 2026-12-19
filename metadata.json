@@ -1,0 +1,8 @@
+{
+  "name": "Remix Alchemist Algo",
+  "description": "AI-assisted Indian options algo trading cockpit with broker API connector, automated fund \u0026 risk management, WhatsApp alerts, and end-of-day P\u0026L reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

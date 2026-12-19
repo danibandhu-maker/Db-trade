@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Alchemist Algo</string>
+    <string name="tagline">AI Options Desk &amp; Risk Engine</string>
+    <string name="nav_desk">Desk</string>
+    <string name="nav_alchemist">Alchemist</string>
+    <string name="nav_backtest">Backtest</string>
+    <string name="nav_ledger">Ledger</string>
+    <string name="nav_connect">Connect</string>
+    <string name="login_headline">Alchemist Algo</string>
+    <string name="login_subtitle">Sign in with your contact number to access your Indian options AI trading desk and WhatsApp alert bridge.</string>
+    <string name="login_phone_label">Mobile Number</string>
+    <string name="login_name_label">Trader Name (Optional)</string>
+    <string name="login_send_otp">Send Verification Code</string>
+    <string name="login_verify_enter">Verify &amp; Open Trading Desk</string>
+    <string name="login_change_number">Change Number</string>
+    <string name="disclaimer_short">Paper mode is active by default. Connecting a live broker API carries real market risk. For educational &amp; automated workflow use; review SEBI algo guidelines before live deployment.</string>
+    <string name="error_invalid_phone">Enter a valid 10-digit mobile number.</string>
+    <string name="error_invalid_otp">Enter the 6-digit verification code shown above.</string>
+    <string name="notif_channel_name">Algo Trade Alerts</string>
+    <string name="notif_channel_desc">Order executions, stop-loss triggers, risk guard alerts, and end-of-day P&amp;L reports.</string>
+</resources>
