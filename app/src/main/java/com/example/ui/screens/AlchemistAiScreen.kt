@@ -93,7 +93,8 @@ fun AlchemistAiScreen(
     chainScanning: Boolean = false,
     chainScanError: String? = null,
     onScanOptionChain: (UnderlyingIndex, AlchemistStrategy, ExpiryCycle?) -> Unit = { _, _, _ -> },
-    onShareChainInsightWhatsApp: (String) -> Unit = {}
+    onShareChainInsightWhatsApp: (String) -> Unit = {},
+    onOpenFullOptionChain: () -> Unit = {}
 ) {
     val selectedIndex = state.settings.preferredIndex
     var chosenStrategy by remember { mutableStateOf(AlchemistStrategy.VWAP_CPR_MOMENTUM) }
@@ -256,19 +257,33 @@ fun AlchemistAiScreen(
 
         // Live AI Option Chain Analyzer (OI Buildup, PCR & Max Pain)
         item {
-            OptionChainAnalyzerCard(
-                chain = liveChain,
-                insight = chainInsight,
-                isScanning = chainScanning,
-                scanError = chainScanError,
-                onScanWithAi = { onScanOptionChain(selectedIndex, chosenStrategy, manualExpiryCycle) },
-                onShareInsightWhatsApp = { insight ->
-                    onShareChainInsightWhatsApp(OptionChainEngine.formatInsightForWhatsApp(insight, liveChain))
-                },
-                expiryDecision = expiryDecision,
-                selectedExpiryCycle = manualExpiryCycle,
-                onSelectExpiryCycle = { manualExpiryCycle = it }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenFullOptionChain,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_full_option_chain_button")
+                ) {
+                    Icon(Icons.Default.Bolt, contentDescription = null, tint = CyanInfo, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Full Live Option Chain (IV · Δ · Filters)", color = CyanInfo, style = MaterialTheme.typography.titleSmall)
+                }
+                OptionChainAnalyzerCard(
+                    chain = liveChain,
+                    insight = chainInsight,
+                    isScanning = chainScanning,
+                    scanError = chainScanError,
+                    onScanWithAi = { onScanOptionChain(selectedIndex, chosenStrategy, manualExpiryCycle) },
+                    onShareInsightWhatsApp = { insight ->
+                        onShareChainInsightWhatsApp(OptionChainEngine.formatInsightForWhatsApp(insight, liveChain))
+                    },
+                    expiryDecision = expiryDecision,
+                    selectedExpiryCycle = manualExpiryCycle,
+                    onSelectExpiryCycle = { manualExpiryCycle = it }
+                )
+            }
         }
 
         // Strategy Matrix

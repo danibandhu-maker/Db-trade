@@ -18,4 +18,12 @@
     <string name="error_invalid_otp">Enter the 6-digit verification code shown above.</string>
     <string name="notif_channel_name">Algo Trade Alerts</string>
     <string name="notif_channel_desc">Order executions, stop-loss triggers, risk guard alerts, and end-of-day P&amp;L reports.</string>
+    <string name="option_chain_title">Live Option Chain</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="global_markets_title">Global Markets</string>
+    <string name="search_global_hint">Search USD/INR, Gold, BTC…</string>
+    <string name="live_charts_title">Live Charts</string>
+    <string name="cd_freeze_chart">Freeze or resume live updates</string>
+    <string name="cd_refresh_chart">Refresh live candles</string>
+    <string name="cd_tune_indicators">Tune indicator parameters</string>
 </resources>

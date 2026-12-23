@@ -164,7 +164,9 @@ data class MarketSnapshot(
     val supportLevel: Double,
     val resistanceLevel: Double,
     val isSimulated: Boolean = true,
-    val sparkline: List<Double> = emptyList()
+    val sparkline: List<Double> = emptyList(),
+    val exchangeSource: String = "UNVERIFIED",
+    val exchangeTimestamp: String = ""
 )
 
 data class OptionGreeks(

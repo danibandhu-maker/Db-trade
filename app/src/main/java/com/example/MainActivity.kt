@@ -62,13 +62,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.domain.ChartCatalog
+import com.example.domain.GlobalMarketsFormatter
+import com.example.domain.OptionChainEngine
 import com.example.security.configureAppCheck
 import com.example.ui.AlchemistViewModel
 import com.example.ui.BacktestViewModel
+import com.example.ui.LiveChartViewModel
 import com.example.ui.screens.AlchemistAiScreen
 import com.example.ui.screens.BacktestScreen
 import com.example.ui.screens.ConnectSettingsScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.GlobalMarketsScreen
+import com.example.ui.screens.LiveChartScreen
+import com.example.ui.screens.OptionChainScreen
 import com.example.ui.screens.OrdersReportsScreen
 import com.example.ui.screens.PhoneLoginScreen
 import com.example.ui.theme.AlchemistAlgoTheme
@@ -117,7 +124,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AlchemistAppRoot(
     vm: AlchemistViewModel = viewModel(),
-    backtestVm: BacktestViewModel = viewModel()
+    backtestVm: BacktestViewModel = viewModel(),
+    liveChartVm: LiveChartViewModel = viewModel()
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val btResult by backtestVm.result.collectAsStateWithLifecycle()
@@ -135,12 +143,17 @@ private fun AlchemistAppRoot(
     val brokerFeedback by vm.brokerFeedback.collectAsStateWithLifecycle()
     val whatsAppTesting by vm.whatsAppTesting.collectAsStateWithLifecycle()
     val autoPilotStatus by vm.autoPilotStatus.collectAsStateWithLifecycle()
+    val globalMarketsState by vm.globalMarketsState.collectAsStateWithLifecycle()
+    val liveChartState by liveChartVm.uiState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
     var currentTab by remember { mutableStateOf(DeskTab.DESK) }
     var ledgerInitialTab by remember { mutableIntStateOf(0) }
+    var showFullOptionChain by remember { mutableStateOf(false) }
+    var showGlobalMarkets by remember { mutableStateOf(false) }
+    var showLiveCharts by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -173,9 +186,17 @@ private fun AlchemistAppRoot(
         return
     }
 
-    if (currentTab != DeskTab.DESK) {
+    if (showLiveCharts) {
+        BackHandler { showLiveCharts = false }
+    } else if (showFullOptionChain) {
+        BackHandler { showFullOptionChain = false }
+    } else if (showGlobalMarkets) {
+        BackHandler { showGlobalMarkets = false }
+    } else if (currentTab != DeskTab.DESK) {
         BackHandler { currentTab = DeskTab.DESK }
     }
+
+    val showingFullOverlay = showFullOptionChain || showGlobalMarkets || showLiveCharts
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp
@@ -185,7 +206,7 @@ private fun AlchemistAppRoot(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !showingFullOverlay) {
                     NavigationBar(
                         containerColor = SlateSurface,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
@@ -224,7 +245,7 @@ private fun AlchemistAppRoot(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail) {
+                if (useRail && !showingFullOverlay) {
                     NavigationRail(
                         containerColor = SlateSurface,
                         modifier = Modifier
@@ -265,7 +286,53 @@ private fun AlchemistAppRoot(
                         .fillMaxHeight()
                         .background(ObsidianBg)
                 ) {
-                    when (currentTab) {
+                    if (showLiveCharts) {
+                        LiveChartScreen(
+                            chartState = liveChartState,
+                            onBack = { showLiveCharts = false },
+                            onSetActive = liveChartVm::setScreenActive,
+                            onSetFrozen = liveChartVm::setFrozen,
+                            onSelectInstrument = liveChartVm::selectInstrumentById,
+                            onSelectTimeframe = liveChartVm::selectTimeframe,
+                            onUpdateSettings = liveChartVm::updateSettings,
+                            onRefreshNow = liveChartVm::refreshNow,
+                            onShareWhatsApp = { text ->
+                                vm.shareTextToWhatsAppApp(text, "LIVE_CHART_ANALYSIS_SHARE")
+                            }
+                        )
+                    } else if (showFullOptionChain) {
+                        OptionChainScreen(
+                            state = state,
+                            onBack = { showFullOptionChain = false },
+                            onSelectIndex = vm::setPreferredIndex,
+                            onRefreshTick = vm::refreshMarketSnapshotsNow,
+                            onExecuteChainLeg = { chain, leg, side ->
+                                vm.executeOptionChainLeg(chain, leg, side)
+                            },
+                            onShareChainLegWhatsApp = { chain, leg ->
+                                vm.shareTextToWhatsAppApp(
+                                    OptionChainEngine.formatChainLegForWhatsApp(chain, leg),
+                                    "OPTION_CHAIN_LEG_SHARE"
+                                )
+                            }
+                        )
+                    } else if (showGlobalMarkets) {
+                        GlobalMarketsScreen(
+                            globalState = globalMarketsState,
+                            onBack = { showGlobalMarkets = false },
+                            onRefreshNow = vm::refreshGlobalMarketsNow,
+                            onShareWhatsApp = { asset ->
+                                vm.shareTextToWhatsAppApp(
+                                    GlobalMarketsFormatter.formatForWhatsApp(asset),
+                                    "GLOBAL_MARKET_SHARE"
+                                )
+                            },
+                            onOpenChart = { asset ->
+                                liveChartVm.selectInstrumentById(asset.id)
+                                showLiveCharts = true
+                            }
+                        )
+                    } else when (currentTab) {
                         DeskTab.DESK -> DashboardScreen(
                             state = state,
                             onToggleBot = vm::toggleBotAutoTrade,
@@ -289,6 +356,16 @@ private fun AlchemistAppRoot(
                             onNavigateToPnlCharts = {
                                 ledgerInitialTab = 2
                                 currentTab = DeskTab.LEDGER
+                            },
+                            onNavigateToOptionChain = { showFullOptionChain = true },
+                            onSyncLiveNow = vm::refreshMarketSnapshotsNow,
+                            onRunAutoAnalysisNow = vm::runAutonomousAnalysisNow,
+                            globalMarketsState = globalMarketsState,
+                            onNavigateToGlobalMarkets = { showGlobalMarkets = true },
+                            onNavigateToLiveCharts = {
+                                val preferred = ChartCatalog.byIndexSymbol(state.settings.preferredIndex.symbol)
+                                liveChartVm.selectInstrumentById(preferred.id)
+                                showLiveCharts = true
                             }
                         )
 
@@ -315,7 +392,8 @@ private fun AlchemistAppRoot(
                             onScanOptionChain = vm::runOptionChainAiScan,
                             onShareChainInsightWhatsApp = { summary ->
                                 vm.shareTextToWhatsAppApp(summary, "OPTION_CHAIN_SHARE")
-                            }
+                            },
+                            onOpenFullOptionChain = { showFullOptionChain = true }
                         )
 
                         DeskTab.BACKTEST -> BacktestScreen(

@@ -15,20 +15,27 @@ import com.example.data.local.UserSettings
 import com.example.data.local.WhatsAppLogEntity
 import com.example.data.remote.BrokerApiService
 import com.example.data.remote.BrokerCredentials
+import com.example.data.remote.GlobalMarketDataService
+import com.example.data.remote.LiveFeedStatus
+import com.example.data.remote.LiveMarketDataService
 import com.example.data.remote.NotificationHelper
 import com.example.data.remote.WhatsAppService
 import com.example.domain.AlchemistQuantEngine
 import com.example.domain.AlchemistStrategy
+import com.example.domain.AutoAnalysisBotEngine
 import com.example.domain.AutoPilotCoordinator
 import com.example.domain.AutoPilotStage
 import com.example.domain.AutoPilotStatus
+import com.example.domain.BotAnalysisVerdict
 import com.example.domain.BrokerType
 import com.example.domain.ExpiryCycle
 import com.example.domain.ExpirySelectorEngine
 import com.example.domain.FormatUtils
+import com.example.domain.GlobalMarketsState
 import com.example.domain.MarketSnapshot
 import com.example.domain.OptionChainAiInsight
 import com.example.domain.OptionChainEngine
+import com.example.domain.OptionChainSnapshot
 import com.example.domain.OptionSide
 import com.example.domain.RiskStatus
 import com.example.domain.TradeMode
@@ -90,7 +97,14 @@ data class MainUiState(
         cautionThreshold = 18.0,
         extremeThreshold = 22.0
     ),
-    val botPausedByVix: Boolean = false
+    val botPausedByVix: Boolean = false,
+    val liveFeedStatus: LiveFeedStatus = LiveFeedStatus.OFFLINE_STALE,
+    val liveFeedSourceDetail: String = "Connecting to live market feeds…",
+    val lastLiveSyncMs: Long = 0L,
+    val isLiveSyncing: Boolean = false,
+    val liveNseChains: Map<UnderlyingIndex, OptionChainSnapshot> = emptyMap(),
+    val latestBotVerdict: BotAnalysisVerdict? = null,
+    val notificationsEnabled: Boolean = true
 )
 
 class AlchemistViewModel(application: Application) : AndroidViewModel(application) {
@@ -100,12 +114,26 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
     private val prefs = UserPreferences(application)
     val vault = SecureVault(application)
     private val brokerApi = BrokerApiService()
+    private val liveMarketService = LiveMarketDataService()
+    private val globalMarketService = GlobalMarketDataService()
     private val whatsApp = WhatsAppService()
     private val aiService = AlchemistAiService()
     private val notifier = NotificationHelper(application)
 
     private val _snapshots = MutableStateFlow(AlchemistQuantEngine.initialSnapshots())
     val snapshots: StateFlow<Map<UnderlyingIndex, MarketSnapshot>> = _snapshots.asStateFlow()
+
+    private val _globalMarketsState = MutableStateFlow(globalMarketService.initialCachedState())
+    val globalMarketsState: StateFlow<GlobalMarketsState> = _globalMarketsState.asStateFlow()
+
+    private val _liveNseChains = MutableStateFlow<Map<UnderlyingIndex, OptionChainSnapshot>>(emptyMap())
+    private val _liveFeedStatus = MutableStateFlow(LiveFeedStatus.OFFLINE_STALE)
+    private val _liveFeedSourceDetail = MutableStateFlow("Connecting directly to NSE India, BSE India & MCX…")
+    private val _lastLiveSyncMs = MutableStateFlow(0L)
+    private val _isLiveSyncing = MutableStateFlow(false)
+    private val _latestBotVerdict = MutableStateFlow<BotAnalysisVerdict?>(null)
+    private var lastBotSignalAlertAtMs: Long = 0L
+    private var lastBotTradeAtMs: Long = 0L
 
     private val _aiLoading = MutableStateFlow(false)
     val aiLoading: StateFlow<Boolean> = _aiLoading.asStateFlow()
@@ -227,7 +255,14 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
                 killSwitchReason = killReason
             ),
             volatilityStatus = volStatus,
-            botPausedByVix = _pausedByVix.value
+            botPausedByVix = _pausedByVix.value,
+            liveFeedStatus = _liveFeedStatus.value,
+            liveFeedSourceDetail = _liveFeedSourceDetail.value,
+            lastLiveSyncMs = _lastLiveSyncMs.value,
+            isLiveSyncing = _isLiveSyncing.value,
+            liveNseChains = _liveNseChains.value,
+            latestBotVerdict = _latestBotVerdict.value,
+            notificationsEnabled = notifier.areNotificationsEnabled()
         )
     }.stateIn(
         scope = viewModelScope,
@@ -239,6 +274,42 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
         seedBrokerCatalogIfNeeded()
         attemptAutoConnectOnLaunch()
         startMarketAndBotLoop()
+        startGlobalMarketsLoop()
+    }
+
+    private fun startGlobalMarketsLoop() {
+        viewModelScope.launch {
+            while (true) {
+                fetchGlobalMarketsSafe(manualTrigger = false)
+                delay(15_000L)
+            }
+        }
+    }
+
+    fun refreshGlobalMarketsNow() {
+        viewModelScope.launch {
+            fetchGlobalMarketsSafe(manualTrigger = true)
+            val s = _globalMarketsState.value
+            _snackbarEvents.tryEmit("Global Markets (${s.statusLabel}): ${s.liveCount}/${s.totalCount} live quotes")
+        }
+    }
+
+    private suspend fun fetchGlobalMarketsSafe(manualTrigger: Boolean) {
+        if (_globalMarketsState.value.isSyncing && !manualTrigger) return
+        _globalMarketsState.value = _globalMarketsState.value.copy(isSyncing = true)
+        try {
+            val updated = globalMarketService.fetchAllGlobalMarkets(_globalMarketsState.value.assets)
+            _globalMarketsState.value = updated
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Global markets sync error", e)
+            _globalMarketsState.value = _globalMarketsState.value.copy(
+                isSyncing = false,
+                statusLabel = "OFFLINE / CACHED",
+                sourceSummary = "Live global sync unavailable: ${e.localizedMessage ?: "Network error"}"
+            )
+        }
     }
 
     private fun attemptAutoConnectOnLaunch() {
@@ -293,72 +364,135 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
     private fun startMarketAndBotLoop() {
         viewModelScope.launch {
             while (true) {
-                delay(2500L)
-                val updated = _snapshots.value.mapValues { (_, snap) ->
-                    AlchemistQuantEngine.tickSnapshot(snap)
-                }
-                _snapshots.value = updated
+                fetchAndProcessLiveMarket(manualTrigger = false)
+                delay(10_000L)
+            }
+        }
+    }
 
-                val currentState = uiState.value
-                if (currentState.settings.isLoggedIn) {
-                    updateOpenPaperPositions(updated, currentState.settings)
+    private suspend fun fetchAndProcessLiveMarket(manualTrigger: Boolean) {
+        if (_isLiveSyncing.value && !manualTrigger) return
+        _isLiveSyncing.value = true
+        try {
+            val currentSettings = prefs.settingsFlow.first()
+            val result = liveMarketService.fetchLiveMarketState(
+                previousSnapshots = _snapshots.value,
+                preferredIndex = currentSettings.preferredIndex
+            )
+            _snapshots.value = result.snapshots
+            if (result.nseChains.isNotEmpty()) {
+                _liveNseChains.value = _liveNseChains.value + result.nseChains
+            }
+            _liveFeedStatus.value = result.status
+            _liveFeedSourceDetail.value = result.sourceDetail
+            if (result.status != LiveFeedStatus.OFFLINE_STALE) {
+                _lastLiveSyncMs.value = result.fetchedAtMs
+            }
 
-                    // Automated India VIX volatility regime guard
-                    val vixNow = updated[currentState.settings.preferredIndex]?.indiaVix ?: sessionOpenVix
-                    val volCheck = VolatilityRegimeEvaluator.evaluate(
-                        currentVix = vixNow,
-                        sessionOpenVix = sessionOpenVix,
-                        filterEnabled = currentState.settings.vixFilterEnabled,
-                        cautionThreshold = currentState.settings.vixCautionThreshold,
-                        extremeThreshold = currentState.settings.vixExtremeThreshold,
-                        spikeJumpLimitPct = currentState.settings.vixSpikeJumpPct,
-                        wasPausedByVix = _pausedByVix.value
-                    )
+            if (currentSettings.isLoggedIn) {
+                updateOpenPaperPositions(result.snapshots, currentSettings)
 
-                    if (volCheck.pausedByFilter && currentState.settings.botAutoTradeEnabled) {
-                        _pausedByVix.value = true
-                        prefs.setBotRunning(false)
-                        val alertText = whatsApp.formatRiskAlert("VIX SPIKE PAUSE", volCheck.reason)
-                        if (currentState.settings.alertOnRisk) {
-                            dispatchWhatsApp("RISK_ALERT", alertText, currentState.settings)
-                        }
-                        notifier.showAlert("India VIX Spike Guard", volCheck.reason)
-                        _snackbarEvents.tryEmit("Paused by VIX Filter: ${volCheck.reason}")
-                    } else if (!volCheck.pausedByFilter && _pausedByVix.value) {
-                        _pausedByVix.value = false
-                        if (currentState.settings.vixAutoResumeEnabled && !currentState.riskStatus.killSwitchTriggered) {
-                            prefs.setBotRunning(true)
-                            val resumeMsg = "India VIX cooled to ${String.format("%.2f", vixNow)}. Algo Bot auto-resumed."
-                            if (currentState.settings.alertOnRisk) {
-                                dispatchWhatsApp("RISK_ALERT", whatsApp.formatRiskAlert("VIX COOLDOWN RESUME", resumeMsg), currentState.settings)
-                            }
-                            notifier.showAlert("Alchemist Bot Resumed", resumeMsg)
-                            _snackbarEvents.tryEmit(resumeMsg)
-                        }
+                val prefIdx = currentSettings.preferredIndex
+                val prefSnap = result.snapshots[prefIdx] ?: return
+                val activeChain = _liveNseChains.value[prefIdx]
+                    ?: OptionChainEngine.buildLiveChain(prefSnap, strikesEachSide = 10)
+
+                val vixNow = prefSnap.indiaVix
+                val volCheck = VolatilityRegimeEvaluator.evaluate(
+                    currentVix = vixNow,
+                    sessionOpenVix = sessionOpenVix,
+                    filterEnabled = currentSettings.vixFilterEnabled,
+                    cautionThreshold = currentSettings.vixCautionThreshold,
+                    extremeThreshold = currentSettings.vixExtremeThreshold,
+                    spikeJumpLimitPct = currentSettings.vixSpikeJumpPct,
+                    wasPausedByVix = _pausedByVix.value
+                )
+
+                if (volCheck.pausedByFilter && currentSettings.botAutoTradeEnabled) {
+                    _pausedByVix.value = true
+                    prefs.setBotRunning(false)
+                    val alertText = whatsApp.formatRiskAlert("VIX SPIKE PAUSE", volCheck.reason)
+                    if (currentSettings.alertOnRisk) {
+                        dispatchWhatsApp("RISK_ALERT", alertText, currentSettings)
                     }
-
-                    if (currentState.settings.botAutoTradeEnabled && !volCheck.pausedByFilter) {
-                        botTickCounter++
-                        if (currentState.riskStatus.killSwitchTriggered) {
-                            prefs.setBotRunning(false)
-                            val reason = currentState.riskStatus.killSwitchReason ?: "Risk rule triggered"
-                            val alertText = whatsApp.formatRiskAlert("AUTO-BOT PAUSED", reason)
-                            dispatchWhatsApp("RISK_ALERT", alertText, currentState.settings)
-                            notifier.showAlert("Alchemist Risk Guard", reason)
-                            _snackbarEvents.tryEmit("Risk Guard paused bot: $reason")
-                        } else if (botTickCounter % 7 == 0 &&
-                            currentState.riskStatus.openCount < currentState.settings.maxOpenPositions
-                        ) {
-                            val snap = updated[currentState.settings.preferredIndex] ?: continue
-                            val suggestion = AlchemistQuantEngine.generateAlchemistRuleSignal(
-                                snap,
-                                currentState.settings.enabledStrategies
-                            )
-                            executeTradeSuggestion(suggestion, currentState, autoTriggered = true)
+                    notifier.showAlert("India VIX Spike Guard", volCheck.reason)
+                    _snackbarEvents.tryEmit("Paused by VIX Filter: ${volCheck.reason}")
+                } else if (!volCheck.pausedByFilter && _pausedByVix.value) {
+                    _pausedByVix.value = false
+                    if (currentSettings.vixAutoResumeEnabled && !uiState.value.riskStatus.killSwitchTriggered) {
+                        prefs.setBotRunning(true)
+                        val resumeMsg = "India VIX cooled to ${String.format("%.2f", vixNow)}. Algo Bot auto-resumed."
+                        if (currentSettings.alertOnRisk) {
+                            dispatchWhatsApp("RISK_ALERT", whatsApp.formatRiskAlert("VIX COOLDOWN RESUME", resumeMsg), currentSettings)
                         }
+                        notifier.showAlert("Alchemist Bot Resumed", resumeMsg)
+                        _snackbarEvents.tryEmit(resumeMsg)
+                    }
+                }
+
+                // Autonomous self-analysis runs on every live sync (works even without Firebase!)
+                val verdict = AutoAnalysisBotEngine.analyzeLiveMarket(
+                    snapshot = prefSnap,
+                    chain = activeChain,
+                    enabledStrategies = currentSettings.enabledStrategies,
+                    volatilityStatus = volCheck
+                )
+                _latestBotVerdict.value = verdict
+
+                val now = System.currentTimeMillis()
+                if (currentSettings.botAutoTradeEnabled && !volCheck.pausedByFilter) {
+                    botTickCounter++
+                    val latestUiState = uiState.value
+                    if (latestUiState.riskStatus.killSwitchTriggered) {
+                        prefs.setBotRunning(false)
+                        val reason = latestUiState.riskStatus.killSwitchReason ?: "Risk rule triggered"
+                        val alertText = whatsApp.formatRiskAlert("AUTO-BOT PAUSED", reason)
+                        dispatchWhatsApp("RISK_ALERT", alertText, currentSettings)
+                        notifier.showAlert("Alchemist Risk Guard", reason)
+                        _snackbarEvents.tryEmit("Risk Guard paused bot: $reason")
+                    } else if (verdict.shouldExecute &&
+                        latestUiState.riskStatus.openCount < currentSettings.maxOpenPositions &&
+                        now - lastBotTradeAtMs >= 35_000L
+                    ) {
+                        // Persist autonomous analysis signal & notify user immediately
+                        val signalId = dao.insertSignal(verdict.signalEntity)
+                        lastBotTradeAtMs = now
+                        lastBotSignalAlertAtMs = now
+                        notifier.showBotAnalysisAlert(
+                            symbol = verdict.underlying.symbol,
+                            bias = verdict.bias,
+                            confidence = verdict.confidence,
+                            contract = verdict.suggestion.contractSymbol,
+                            reason = verdict.decisionReason
+                        )
+                        executeTradeSuggestion(
+                            suggestion = verdict.suggestion,
+                            state = latestUiState,
+                            autoTriggered = true,
+                            signalId = signalId
+                        )
+                    } else if (now - lastBotSignalAlertAtMs >= 90_000L) {
+                        // Periodic autonomous analysis status alert while bot is armed
+                        lastBotSignalAlertAtMs = now
+                        dao.insertSignal(verdict.signalEntity)
+                        notifier.showBotAnalysisAlert(
+                            symbol = verdict.underlying.symbol,
+                            bias = verdict.bias,
+                            confidence = verdict.confidence,
+                            contract = verdict.suggestion.contractSymbol,
+                            reason = verdict.decisionReason
+                        )
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Live market sync cycle failed", e)
+            _liveFeedStatus.value = LiveFeedStatus.OFFLINE_STALE
+            _liveFeedSourceDetail.value = "Sync error: ${e.localizedMessage ?: "Network unavailable"}"
+        } finally {
+            _isLiveSyncing.value = false
         }
     }
 
@@ -368,17 +502,32 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val openOrders = dao.getOpenOrdersOnce().filter { it.mode == TradeMode.PAPER.name }
         for (order in openOrders) {
-            val snap = latestSnapshots[UnderlyingIndex.fromSymbol(order.underlying)]
-            val stepBias = when {
-                snap == null -> 0.0
-                order.optionType == "CE" -> snap.changePct * 0.008
-                order.optionType == "PE" -> -snap.changePct * 0.008
-                else -> 0.002 // theta decay bias on credit spreads
+            val idx = UnderlyingIndex.fromSymbol(order.underlying)
+            val snap = latestSnapshots[idx] ?: continue
+            val nseChain = _liveNseChains.value[idx]
+            val nseQuotePrice = nseChain?.rows?.firstOrNull { it.strike == order.strike }?.let { row ->
+                when (order.optionType) {
+                    "CE" -> row.call.ltp
+                    "PE" -> row.put.ltp
+                    else -> null
+                }
             }
-            val movePct = Random.nextDouble(-0.032, 0.036) + stepBias
-            val nextPrice = (order.currentPrice * (1.0 + movePct)).coerceAtLeast(1.0).let {
-                (it * 20).roundToInt() / 20.0
-            }
+
+            // Reprice deterministically using live NSE LTP when available, or Black-Scholes from live spot & VIX
+            val nextPrice = when {
+                nseQuotePrice != null && nseQuotePrice > 0.0 -> nseQuotePrice
+                order.optionType == "CE" || order.optionType == "PE" -> {
+                    val theo = OptionChainEngine.calculateTheoreticalOption(
+                        spot = snap.spot,
+                        strike = order.strike.toDouble(),
+                        daysToExpiry = 3.5,
+                        ivPercent = snap.indiaVix.coerceAtLeast(10.0),
+                        isCall = order.optionType == "CE"
+                    )
+                    theo.price.coerceAtLeast(0.5)
+                }
+                else -> order.currentPrice
+            }.let { (it * 20).roundToInt() / 20.0 }
 
             val direction = if (order.side == OptionSide.BUY.name) 1.0 else -1.0
             val gross = (nextPrice - order.entryPrice) * order.quantity * direction
@@ -727,6 +876,56 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun refreshMarketSnapshotsNow() {
+        viewModelScope.launch {
+            fetchAndProcessLiveMarket(manualTrigger = true)
+            _snackbarEvents.tryEmit(
+                "Live sync (${_liveFeedStatus.value.label}): ${uiState.value.settings.preferredIndex.symbol}"
+            )
+        }
+    }
+
+    fun runAutonomousAnalysisNow() {
+        viewModelScope.launch {
+            val state = uiState.value
+            val snap = state.snapshots[state.settings.preferredIndex] ?: return@launch
+            val chain = _liveNseChains.value[state.settings.preferredIndex]
+                ?: OptionChainEngine.buildLiveChain(snap, strikesEachSide = 10)
+            val verdict = AutoAnalysisBotEngine.analyzeLiveMarket(
+                snapshot = snap,
+                chain = chain,
+                enabledStrategies = state.settings.enabledStrategies,
+                volatilityStatus = state.volatilityStatus
+            )
+            _latestBotVerdict.value = verdict
+            val signalId = dao.insertSignal(verdict.signalEntity)
+            notifier.showBotAnalysisAlert(
+                symbol = verdict.underlying.symbol,
+                bias = verdict.bias,
+                confidence = verdict.confidence,
+                contract = verdict.suggestion.contractSymbol,
+                reason = verdict.decisionReason
+            )
+            if (state.settings.botAutoTradeEnabled && verdict.shouldExecute) {
+                executeTradeSuggestion(verdict.suggestion, state, autoTriggered = true, signalId = signalId)
+            } else {
+                _snackbarEvents.tryEmit("Analysis complete: ${verdict.underlying.symbol} ${verdict.bias} (${verdict.confidence}%)")
+            }
+        }
+    }
+
+    fun executeOptionChainLeg(
+        chain: com.example.domain.OptionChainSnapshot,
+        leg: com.example.domain.OptionLegQuote,
+        side: OptionSide
+    ) {
+        val state = uiState.value
+        val suggestion = OptionChainEngine.buildTradeSuggestionFromLeg(chain, leg, side)
+        viewModelScope.launch {
+            executeTradeSuggestion(suggestion, state, autoTriggered = false)
+        }
+    }
+
     private suspend fun executeTradeSuggestion(
         suggestion: TradeOrderSuggestion,
         state: MainUiState,
@@ -847,8 +1046,8 @@ class AlchemistViewModel(application: Application) : AndroidViewModel(applicatio
             if (state.settings.alertOnOrder) {
                 dispatchWhatsApp("ORDER_PLACED", whatsApp.formatOrderPlacedAlert(order), state.settings)
             }
+            notifier.showTradeExecutedAlert(order, autoTriggered = autoTriggered)
             val title = if (autoTriggered) "Auto-Order Placed" else "Order Executed"
-            notifier.showAlert(title, "${order.side} ${order.symbol} (${order.lots} lot · ${order.mode})")
             _snackbarEvents.tryEmit("$title: ${order.symbol} (${order.mode})")
         }
     }

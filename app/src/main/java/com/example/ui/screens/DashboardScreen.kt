@@ -22,7 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
@@ -58,6 +60,8 @@ import com.example.domain.AutoPilotStatus
 import com.example.domain.DrawdownIndexFilter
 import com.example.domain.DrawdownTimeframe
 import com.example.domain.FormatUtils
+import com.example.domain.GlobalMarketsFormatter
+import com.example.domain.GlobalMarketsState
 import com.example.domain.MarketSnapshot
 import com.example.domain.PerformanceDrawdownAnalyzer
 import com.example.domain.PnlDataSource
@@ -111,7 +115,13 @@ fun DashboardScreen(
     onToggleOrderTrailing: (TradeOrderEntity) -> Unit,
     autoPilotStatus: AutoPilotStatus = AutoPilotStatus(),
     onDisarmAutopilot: () -> Unit = {},
-    onNavigateToPnlCharts: () -> Unit = {}
+    onNavigateToPnlCharts: () -> Unit = {},
+    onNavigateToOptionChain: () -> Unit = {},
+    onSyncLiveNow: () -> Unit = {},
+    onRunAutoAnalysisNow: () -> Unit = {},
+    globalMarketsState: GlobalMarketsState = GlobalMarketsState(),
+    onNavigateToGlobalMarkets: () -> Unit = {},
+    onNavigateToLiveCharts: () -> Unit = {}
 ) {
     val openOrders = state.orders.filter { it.status == "OPEN" }
     val risk = state.riskStatus
@@ -239,6 +249,114 @@ fun DashboardScreen(
                             modifier = Modifier.testTag("dashboard_disarm_autopilot")
                         ) {
                             Text("Disarm", color = CoralLoss)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Internet Market Feed & Autonomous Bot Analysis Card
+        item {
+            val feedColor = when (state.liveFeedStatus) {
+                com.example.data.remote.LiveFeedStatus.LIVE_NSE_CHAIN -> EmeraldProfit
+                com.example.data.remote.LiveFeedStatus.LIVE_YAHOO_SPOT -> AlchemistGold
+                com.example.data.remote.LiveFeedStatus.PARTIAL_LIVE -> CyanInfo
+                com.example.data.remote.LiveFeedStatus.OFFLINE_STALE -> CoralLoss
+            }
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = feedColor.copy(alpha = 0.42f),
+                backgroundColor = SlateElevated
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                label = if (state.isLiveSyncing) "SYNCING…" else state.liveFeedStatus.label,
+                                color = feedColor,
+                                showDot = true
+                            )
+                            StatusPill(
+                                label = if (state.notificationsEnabled) "ALERTS ON" else "ALERTS OFF",
+                                color = if (state.notificationsEnabled) EmeraldProfit else AlchemistGold
+                            )
+                        }
+                        TextButton(
+                            onClick = onSyncLiveNow,
+                            enabled = !state.isLiveSyncing,
+                            modifier = Modifier.testTag("dashboard_sync_live_button")
+                        ) {
+                            Text(
+                                text = "Sync",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = CyanInfo
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = buildString {
+                            append(state.liveFeedSourceDetail)
+                            if (state.lastLiveSyncMs > 0L) {
+                                append(" · Updated ${FormatUtils.formatShortTime(state.lastLiveSyncMs)}")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+
+                    HorizontalDivider(color = SlateOutline.copy(alpha = 0.55f))
+
+                    val verdict = state.latestBotVerdict
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (verdict != null) {
+                                    "Auto-Bot: ${verdict.underlying.symbol} ${verdict.bias} (${verdict.confidence}%)"
+                                } else {
+                                    "Auto-Bot Analysis Ready"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = when (verdict?.bias) {
+                                    "BULLISH" -> EmeraldProfit
+                                    "BEARISH" -> CoralLoss
+                                    else -> AlchemistGold
+                                }
+                            )
+                            Text(
+                                text = verdict?.let {
+                                    "${it.suggestion.contractSymbol} · ${it.decisionReason}"
+                                } ?: "Continuously analyzes live spot, VWAP, PCR, Max Pain & IV skew and auto-notifies on every trade.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 2
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onRunAutoAnalysisNow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("dashboard_run_auto_analysis_button")
+                        ) {
+                            Text("Analyze", style = MaterialTheme.typography.labelMedium, color = EmeraldProfit)
                         }
                     }
                 }
@@ -483,8 +601,14 @@ fun DashboardScreen(
                     color = TextPrimary
                 )
                 StatusPill(
-                    label = if (isLive) "LIVE BROKER" else "SIMULATED CHAIN",
-                    color = if (isLive) EmeraldProfit else CyanInfo
+                    label = if (isLive) "LIVE BROKER" else state.liveFeedStatus.label,
+                    color = when {
+                        isLive -> EmeraldProfit
+                        state.liveFeedStatus == com.example.data.remote.LiveFeedStatus.LIVE_NSE_CHAIN -> EmeraldProfit
+                        state.liveFeedStatus == com.example.data.remote.LiveFeedStatus.LIVE_YAHOO_SPOT -> AlchemistGold
+                        state.liveFeedStatus == com.example.data.remote.LiveFeedStatus.PARTIAL_LIVE -> CyanInfo
+                        else -> CoralLoss
+                    }
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -562,6 +686,198 @@ fun DashboardScreen(
                             Text(state.settings.eodReportTime, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
                     }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onNavigateToOptionChain)
+                    .testTag("quick_option_chain_card"),
+                borderColor = CyanInfo.copy(alpha = 0.4f),
+                backgroundColor = SlateElevated
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(CyanInfo.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.TrendingUp, contentDescription = null, tint = CyanInfo, modifier = Modifier.size(18.dp))
+                        }
+                        Column {
+                            Text("Live Option Chain", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text(
+                                text = "${state.settings.preferredIndex.symbol} · Strike filters, IV smile, Δ/Γ/Θ/ν calculator",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    StatusPill(label = "OPEN", color = CyanInfo)
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            val gmStatusColor = when (globalMarketsState.statusLabel) {
+                "LIVE ALL", "LIVE FEED" -> EmeraldProfit
+                "PARTIAL LIVE" -> AlchemistGold
+                "CONNECTING" -> CyanInfo
+                else -> CoralLoss
+            }
+            val usdInrQuote = globalMarketsState.assets.firstOrNull { it.id == "FX_USDINR" }
+            val goldQuote = globalMarketsState.assets.firstOrNull { it.id == "CM_GOLD" }
+            val btcQuote = globalMarketsState.assets.firstOrNull { it.id == "CR_BTC" }
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onNavigateToGlobalMarkets)
+                    .testTag("quick_global_markets_card"),
+                borderColor = AlchemistGold.copy(alpha = 0.42f),
+                backgroundColor = SlateElevated
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(AlchemistGold.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CurrencyExchange,
+                                    contentDescription = "Global Markets",
+                                    tint = AlchemistGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text("Global Markets", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                Text(
+                                    text = "MCX INR, Forex & Crypto · Official exchange & live feeds",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        StatusPill(
+                            label = globalMarketsState.statusLabel,
+                            color = gmStatusColor,
+                            showDot = globalMarketsState.liveCount > 0
+                        )
+                    }
+                    if (usdInrQuote != null || goldQuote != null || btcQuote != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOfNotNull(usdInrQuote, goldQuote, btcQuote).forEach { q ->
+                                val pctColor = if (q.changePct >= 0) EmeraldProfit else CoralLoss
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SlateSurface)
+                                        .border(1.dp, SlateOutline.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (q.id == "CR_BTC") "BTC" else q.symbol,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = GlobalMarketsFormatter.formatAssetPrice(q),
+                                        style = NumericSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = TextPrimary,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatPct(q.changePct),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = pctColor,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onNavigateToLiveCharts)
+                    .testTag("quick_live_charts_card"),
+                borderColor = EmeraldProfit.copy(alpha = 0.42f),
+                backgroundColor = SlateElevated
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(EmeraldProfit.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CandlestickChart,
+                                contentDescription = "Live Candlestick Charts",
+                                tint = EmeraldProfit,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text("Live Candle Charts", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text(
+                                text = "MPAndroidChart · RSI, MACD, Supertrend & EMA live",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    StatusPill(label = "CHART", color = EmeraldProfit, showDot = true)
                 }
             }
         }
@@ -750,9 +1066,21 @@ private fun IndexTickerCard(
     onClick: () -> Unit
 ) {
     val positive = snapshot.changePct >= 0
+    val sourceLabel = when {
+        snapshot.exchangeSource == "NSE" -> "NSE"
+        snapshot.exchangeSource == "BSE" -> "BSE"
+        snapshot.exchangeSource.contains("YAHOO") -> "BACKUP"
+        snapshot.isSimulated -> "OFFLINE"
+        else -> "CACHED"
+    }
+    val sourceColor = when (sourceLabel) {
+        "NSE", "BSE" -> EmeraldProfit
+        "BACKUP" -> AlchemistGold
+        else -> CoralLoss
+    }
     GlassCard(
         modifier = Modifier
-            .width(156.dp)
+            .width(164.dp)
             .clickable(onClick = onClick)
             .testTag("ticker_${snapshot.underlying.symbol}"),
         borderColor = if (selected) EmeraldProfit.copy(alpha = 0.65f) else SlateOutline,
@@ -767,20 +1095,30 @@ private fun IndexTickerCard(
                 Text(
                     text = snapshot.underlying.symbol,
                     style = MaterialTheme.typography.labelLarge,
-                    color = TextPrimary
+                    color = TextPrimary,
+                    maxLines = 1
                 )
-                Text(
-                    text = FormatUtils.formatPct(snapshot.changePct),
-                    style = NumericSmall,
-                    color = if (positive) EmeraldProfit else CoralLoss
-                )
+                StatusPill(label = sourceLabel, color = sourceColor)
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = FormatUtils.formatPrice(snapshot.spot),
-                style = NumericLarge,
-                color = TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = if (snapshot.isSimulated) "--" else FormatUtils.formatPrice(snapshot.spot),
+                    style = NumericMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (snapshot.isSimulated) TextMuted else TextPrimary,
+                    maxLines = 1
+                )
+                Text(
+                    text = if (snapshot.isSimulated) "--" else FormatUtils.formatPct(snapshot.changePct),
+                    style = NumericSmall,
+                    color = if (snapshot.isSimulated) TextMuted else if (positive) EmeraldProfit else CoralLoss,
+                    maxLines = 1
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             SparklineChart(
                 data = snapshot.sparkline,
